@@ -42,14 +42,28 @@ runs:
     - name: Run API Security Scanner
       shell: bash
       env:
-        SCANNER_TOKEN: ${{ inputs.token }}
+        SCANNER_TOKEN: ${{ inputs.token }}   # read by the scanner from the environment
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_OPENAPI: ${{ inputs.openapi }}
+        INPUT_REPORT_URL: ${{ inputs.report-url }}
       run: |
-        ARGS="--target '${{ inputs.target }}' --fail-on '${{ inputs.fail-on }}' --json-out scan-report.json"
-        if [ -n "${{ inputs.openapi }}" ]; then ARGS="$ARGS --openapi '${{ inputs.openapi }}'"; fi
-        if [ -n "${{ inputs.report-url }}" ]; then ARGS="$ARGS --report-url '${{ inputs.report-url }}' --token \"$SCANNER_TOKEN\""; fi
-        # The action lives next to the `scanner/` package; run it from here.
-        cd "${{ github.action_path }}/.."
-        eval python -m scanner.cli $ARGS
+        # Inputs are passed as separate arguments (no eval), so they cannot
+        # be run as shell commands.
+        ws="$GITHUB_WORKSPACE"
+        args=(--target "$INPUT_TARGET" --fail-on "$INPUT_FAIL_ON" --json-out "$ws/scan-report.json")
+        if [ -n "$INPUT_OPENAPI" ]; then
+          # The OpenAPI file is in the user's repo, so make the path absolute.
+          case "$INPUT_OPENAPI" in
+            /*) spec="$INPUT_OPENAPI" ;;
+            *)  spec="$ws/$INPUT_OPENAPI" ;;
+          esac
+          args+=(--openapi "$spec")
+        fi
+        if [ -n "$INPUT_REPORT_URL" ]; then args+=(--report-url "$INPUT_REPORT_URL"); fi
+        # The action lives next to the `scanner/` package; run it from there.
+        cd "$GITHUB_ACTION_PATH/.."
+        python -m scanner.cli "${args[@]}"
 
     - name: Upload report
       if: always()

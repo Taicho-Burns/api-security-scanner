@@ -32,7 +32,7 @@ jobs:
 
       # 2) Scan it. Fails the build (❌ on the pull request) on a high finding.
       - name: API Security Scanner
-        uses: your-org/api-security-scanner/action@v1   # <-- CHANGE to your repo
+        uses: Taicho-Burns/api-security-scanner/action@main
         with:
           target: "http://localhost:8000"   # <-- CHANGE if your port differs
           openapi: "openapi.json"           # optional static check; remove if none

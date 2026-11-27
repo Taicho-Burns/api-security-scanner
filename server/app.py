@@ -64,7 +64,9 @@ def create_app(db_url: str | None = None):
         g.db.add(AuditLog(
             user_id=user_id if user_id is not None else session.get("uid"),
             project_id=project_id, action=action, target=target, status=status,
-            ip=request.headers.get("X-Forwarded-For", request.remote_addr),
+            # Use the real connection address. The X-Forwarded-For header is
+            # not used because any client can fake it.
+            ip=request.remote_addr,
             detail=detail))
         g.db.commit()
 
@@ -423,4 +425,6 @@ def _run_full(r: ScanRun) -> dict:
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    # Local default is 127.0.0.1. The Docker image sets HOST=0.0.0.0 so the
+    # dashboard can be reached from outside the container.
+    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=5000, debug=False)
