@@ -4,12 +4,16 @@ FROM python:3.11-slim
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# psycopg2-binary is the PostgreSQL driver used by docker-compose.yml.
+# It is installed only here, so local use (SQLite) does not need it.
+RUN pip install --no-cache-dir -r requirements.txt psycopg2-binary
 
 COPY scanner/ ./scanner/
 COPY server/ ./server/
 
 ENV SECRET_KEY=change-me-in-production
+# Listen on all interfaces inside the container so port 5000 can be reached.
+ENV HOST=0.0.0.0
 EXPOSE 5000
 # gunicorn in production; Flask's server is fine for the demo.
 CMD ["python", "-m", "server.app"]
