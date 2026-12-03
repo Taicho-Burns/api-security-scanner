@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Security Scanner — how it works</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+JP:wght@400;500;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+  /* Layout: one column — header, mode/scenario/language bars, animated diagram, caption + controls, step list, code map, rules */
+  :root {
+    --bg: #f3f5f8;
+    --surface: #ffffff;
+    --fg: #16202a;
+    --muted: #586674;
+    --line: #d3dae2;
+    --platform: #2459a6;
+    --company: #127a5e;
+    --scan: #c2561b;
+    --dns: #6556b0;
+    --blocked: #c0352b;
+    --font-sans: "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0d1218; --surface: #151c24; --fg: #e5ebf1; --muted: #93a1af; --line: #2b3643;
+      --platform: #6aa5e8; --company: #3ec198; --scan: #f0904f; --dns: #a99cf0; --blocked: #f06a5e;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d1218; --surface: #151c24; --fg: #e5ebf1; --muted: #93a1af; --line: #2b3643;
+    --platform: #6aa5e8; --company: #3ec198; --scan: #f0904f; --dns: #a99cf0; --blocked: #f06a5e;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); line-height: 1.6; }
+  .wrap { max-width: 980px; margin: 0 auto; padding-block: 32px 48px; padding-inline: 18px; }
+
+  .eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--platform); margin: 0 0 8px; }
+  h1 { font-size: clamp(24px, 4.4vw, 34px); line-height: 1.2; margin: 0 0 10px; font-weight: 700; text-wrap: balance; }
+  .lede { color: var(--muted); margin: 0 0 22px; max-width: 72ch; }
+
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 12px; margin-bottom: 10px; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+  .seg button { font: inherit; font-size: 14px; border: 0; background: transparent; color: var(--muted); padding: 7px 12px; border-radius: 7px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); font-weight: 600; }
+  .seg.phase button[aria-pressed="true"] { background: var(--platform); color: var(--surface); }
+  .seg button:focus-visible, .ctrl button:focus-visible, .steps button:focus-visible { outline: 2px solid var(--platform); outline-offset: 2px; }
+  .phase-note { font-size: 13.5px; color: var(--muted); margin: 0 0 14px; max-width: 80ch; }
+
+  .stage { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  .figscroll { overflow-x: auto; }
+  #d { display: block; width: 100%; min-width: 640px; height: auto; font-family: var(--font-sans); }
+
+  .z-company { fill: color-mix(in srgb, var(--company) 6%, transparent); stroke: var(--company); }
+  .z-net { fill: color-mix(in srgb, var(--muted) 5%, transparent); stroke: var(--line); }
+  .z-plat { fill: color-mix(in srgb, var(--platform) 6%, transparent); stroke: var(--platform); }
+  .zone { stroke-width: 1.2; stroke-dasharray: 6 5; }
+  .zlabel { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; }
+  .zl-company { fill: var(--company); } .zl-net { fill: var(--muted); } .zl-plat { fill: var(--platform); }
+
+  .node rect { fill: var(--surface); stroke-width: 1.4; transition: stroke-width .2s; }
+  .node.company rect { stroke: var(--company); }
+  .node.net rect { stroke: var(--muted); }
+  .node.plat rect { stroke: var(--platform); }
+  .node.active rect { stroke-width: 3; }
+  .node.company.active rect { fill: color-mix(in srgb, var(--company) 14%, var(--surface)); }
+  .node.plat.active rect { fill: color-mix(in srgb, var(--platform) 14%, var(--surface)); }
+  .node.net.active rect { fill: color-mix(in srgb, var(--muted) 14%, var(--surface)); }
+  .nname { fill: var(--fg); font-size: 14px; font-weight: 600; }
+  .nsub { fill: var(--muted); font-size: 11.5px; font-family: var(--font-mono); }
+
+  .edge-base { stroke: var(--line); stroke-width: 1.4; fill: none; }
+  .edge-act { stroke-width: 3; fill: none; stroke-linecap: round; }
+  .k-platform { stroke: var(--platform); } .k-company { stroke: var(--company); } .k-scan { stroke: var(--scan); }
+  .k-dns, .k-gh { stroke: var(--dns); } .k-blocked { stroke: var(--blocked); } .k-ok { stroke: var(--company); } .k-neutral { stroke: var(--muted); }
+  .mk-base { fill: var(--line); } .mk-platform { fill: var(--platform); } .mk-company { fill: var(--company); } .mk-scan { fill: var(--scan); }
+  .mk-dns, .mk-gh { fill: var(--dns); } .mk-blocked { fill: var(--blocked); } .mk-ok { fill: var(--company); } .mk-neutral { fill: var(--muted); }
+  .pk { stroke: var(--surface); stroke-width: 2; }
+  .pf-platform { fill: var(--platform); } .pf-company { fill: var(--company); } .pf-scan { fill: var(--scan); }
+  .pf-dns, .pf-gh { fill: var(--dns); } .pf-blocked { fill: var(--blocked); } .pf-ok { fill: var(--company); } .pf-neutral { fill: var(--muted); }
+  .lblbg { fill: var(--surface); stroke-width: 1.2; }
+  .lbltx { font-size: 12.5px; font-weight: 600; }
+  .tf-platform { fill: var(--platform); } .tf-company { fill: var(--company); } .tf-scan { fill: var(--scan); }
+  .tf-dns, .tf-gh { fill: var(--dns); } .tf-blocked { fill: var(--blocked); } .tf-ok { fill: var(--company); } .tf-neutral { fill: var(--muted); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; flex: none; display: inline-block; }
+  .d-platform { background: var(--platform); } .d-company { background: var(--company); } .d-scan { background: var(--scan); }
+  .d-dns, .d-gh { background: var(--dns); } .d-blocked { background: var(--blocked); } .d-ok { background: var(--company); } .d-neutral { background: var(--muted); }
+
+  .panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; margin-top: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  @media (max-width: 640px) { .panel { grid-template-columns: minmax(0, 1fr); } }
+  .cap-step { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin: 0 0 4px; font-variant-numeric: tabular-nums; }
+  .cap h2 { font-size: 19px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+  .cap p.body { margin: 0 0 8px; max-width: 68ch; }
+  .route { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); margin: 0; }
+  .codeline { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+  .codeline code { font-family: var(--font-mono); font-size: 12px; color: var(--platform); background: color-mix(in srgb, var(--platform) 9%, transparent); padding: 1px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+  .ctrl { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ctrl button { font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; min-width: 64px; }
+  .ctrl button.primary { background: var(--platform); border-color: var(--platform); color: var(--surface); font-weight: 600; }
+  .ctrl button:disabled { opacity: .45; cursor: default; }
+
+  .steps { list-style: none; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+  .steps button { width: 100%; text-align: left; font: inherit; font-size: 13.5px; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); cursor: pointer; }
+  .steps button[aria-current="step"] { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
+  .steps .num { font-family: var(--font-mono); font-size: 12px; color: var(--muted); min-width: 20px; font-variant-numeric: tabular-nums; }
+
+  section.block { margin-top: 34px; }
+  section.block h2 { font-size: 20px; margin: 0 0 6px; }
+  section.block > p { color: var(--muted); margin: 0 0 12px; max-width: 72ch; }
+  .tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.part { font-weight: 600; white-space: nowrap; }
+  td code { font-family: var(--font-mono); font-size: 12px; color: var(--platform); white-space: nowrap; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .card h3 { font-size: 15px; margin: 0 0 6px; }
+  .card p { margin: 0; font-size: 14px; color: var(--muted); }
+  .limit { margin-top: 12px; border-left: 3px solid var(--scan); background: color-mix(in srgb, var(--scan) 8%, transparent); padding: 12px 16px; border-radius: 0 10px 10px 0; font-size: 14px; }
+  .limit strong { display: block; margin-bottom: 4px; }
+  @media (prefers-reduced-motion: reduce) { .node rect { transition: none; } }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <p class="eyebrow" data-i18n="eyebrow"></p>
+  <h1 data-i18n="h1"></h1>
+  <p class="lede" data-i18n="lede"></p>
+
+  <div class="bar">
+    <div class="seg phase" id="modes" role="group" aria-label="Mode"></div>
+    <div class="seg" role="group" aria-label="Language">
+      <button type="button" id="lang-en">English</button>
+      <button type="button" id="lang-ja">日本語</button>
+    </div>
+  </div>
+  <p class="phase-note" id="phaseNote"></p>
+  <div class="bar">
+    <div class="seg" id="scen" role="group" aria-label="Scenario"></div>
+  </div>
+
+  <figure class="stage">
+    <div class="figscroll">
+      <svg id="d" viewBox="0 0 900 540" role="img" aria-labelledby="dtitle"><title id="dtitle"></title></svg>
+    </div>
+    <div class="legend" id="legend"></div>
+  </figure>
+
+  <div class="panel">
+    <div class="cap" aria-live="polite">
+      <p class="cap-step" id="capStep"></p>
+      <h2 id="capTitle"></h2>
+      <p class="body" id="capBody"></p>
+      <p class="route" id="capRoute"></p>
+      <p class="codeline" id="capCode"></p>
+    </div>
+    <div class="ctrl">
+      <button type="button" id="bPrev"></button>
+      <button type="button" id="bPlay" class="primary"></button>
+      <button type="button" id="bNext"></button>
+      <button type="button" id="bRestart"></button>
+    </div>
+  </div>
+
+  <ol class="steps" id="steps"></ol>
+
+  <section class="block">
+    <h2 data-i18n="mapTitle"></h2>
+    <p data-i18n="mapLede"></p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th data-i18n="thPart"></th><th data-i18n="thCode"></th><th data-i18n="thRole"></th></tr></thead>
+        <tbody id="codemap"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2 data-i18n="factsTitle"></h2>
+    <div class="cards">
+      <div class="card"><h3 data-i18n="f1t"></h3><p data-i18n="f1b"></p></div>
+      <div class="card"><h3 data-i18n="f2t"></h3><p data-i18n="f2b"></p></div>
+      <div class="card"><h3 data-i18n="f3t"></h3><p data-i18n="f3b"></p></div>
+    </div>
+    <div class="limit"><strong data-i18n="limT"></strong><span data-i18n="limB"></span></div>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var NS = "http://www.w3.org/2000/svg";
+
+  var UI = {
+    en: {
+      eyebrow: "API Security Scanner · github.com/Taicho-Burns/api-security-scanner",
+      h1: "How a scan moves through the system",
+      lede: "CI mode runs the scanner inside the developer's own GitHub Actions job on every push. Agent mode scans APIs that are already deployed, from an agent on the owner's machine. Press Play to watch each request travel; each step names the file that handles it. The platform itself never scans anything.",
+      prev: "Back", next: "Next", play: "Play", pause: "Pause", restart: "Restart",
+      code: "Code:",
+      mapTitle: "Where each part lives in the code",
+      mapLede: "The repository is split by responsibility, so each box in the diagram maps to one folder.",
+      thPart: "Part", thCode: "Code", thRole: "What it does",
+      factsTitle: "Three rules the system enforces",
+      f1t: "The platform never scans",
+      f1b: "Scans run only on the owner's side: inside their CI runner (CI mode) or on their own machine (agent mode). The platform hands out tokens and jobs, and stores results.",
+      f2t: "Only targets the owner controls",
+      f2b: "The target guard allows localhost and private addresses. Any public host needs a DNS TXT record, which the platform re-checks live before every job and every scan.",
+      f3t: "Everything is logged",
+      f3b: "Sign-ups, logins, tokens, domain checks, jobs and uploads go into an audit log with time and IP address.",
+      limT: "Known limit",
+      limB: "The scanner and agent are code that runs on the owner's side, so someone could modify them. That is no different from free tools like OWASP ZAP, the traffic would carry their own IP, and the platform refuses to store results or create jobs for targets that are not verified.",
+      diag: "Animated system diagram of the API Security Scanner",
+      stepOf: function (a, b) { return "Step " + a + " of " + b; }
+    },
+    ja: {
+      eyebrow: "API セキュリティスキャナー・github.com/Taicho-Burns/api-security-scanner",
+      h1: "スキャンがシステムの中をどう流れるか",
+      lede: "CI モードでは、push のたびに開発者自身の GitHub Actions のジョブの中でスキャナーが動きます。エージェントモードでは、公開済みの API を所有者のマシン上のエージェントから検査します。「再生」を押すと各リクエストの流れが表示され、各ステップには処理を担当するファイル名が表示されます。プラットフォーム自体は一切スキャンを行いません。",
+      prev: "戻る", next: "次へ", play: "再生", pause: "一時停止", restart: "最初から",
+      code: "コード：",
+      mapTitle: "各部分がコードのどこにあるか",
+      mapLede: "リポジトリは役割ごとに分かれており、図の各ボックスが 1 つのフォルダーに対応します。",
+      thPart: "部分", thCode: "コード", thRole: "役割",
+      factsTitle: "システムが守る 3 つのルール",
+      f1t: "プラットフォームはスキャンしない",
+      f1b: "スキャンは利用者側だけで実行します（CI モードは CI ランナーの中、エージェントモードは所有者自身のマシン）。プラットフォームはトークンとジョブを渡し、結果を保存するだけです。",
+      f2t: "所有者が管理する対象だけ",
+      f2b: "ターゲットガードは localhost と内部アドレスだけを許可します。公開ホストには DNS TXT レコードが必要で、プラットフォームはジョブとスキャンのたびにその場で再確認します。",
+      f3t: "すべてを記録する",
+      f3b: "登録、ログイン、トークン、ドメインの確認、ジョブ、結果の送信を、時刻と IP アドレスと共に監査ログに記録します。",
+      limT: "既知の限界",
+      limB: "スキャナーとエージェントは利用者側で動くコードなので、改造することは可能です。ただしそれは OWASP ZAP などの無料ツールと同じで、通信には改造した本人の IP が使われます。また、プラットフォームは未確認の対象について結果の保存やジョブの作成を拒否します。",
+      diag: "API セキュリティスキャナーのシステム構成図（アニメーション）",
+      stepOf: function (a, b) { return "ステップ " + a + " / " + b; }
+    }
+  };
+
+  var CODE_MAP = [
+    ["Target guard", "ターゲットガード", "scanner/guard.py",
+     "Decides what may be scanned: localhost/private, or a public host the platform confirms is DNS-verified. Runs before any request.",
+     "スキャンしてよい対象を判定します。localhost／内部アドレス、またはプラットフォームが DNS で確認済みとした公開ホストだけ。最初のリクエストの前に実行します。"],
+    ["4 checks", "4 つの検査", "scanner/checks/ · scanner/engine.py",
+     "Authentication, SQL injection (read-only probes), object-level access control, rate limiting. Each returns findings with evidence and a fix. engine.py runs one whole scan and is shared by the CLI, the agent and the demo.",
+     "認証、SQL インジェクション（データを変更しない入力）、オブジェクト単位のアクセス制御、レート制限。根拠と修正方法付きの指摘を返します。engine.py は 1 回のスキャン全体を実行し、CLI、エージェント、デモで共通です。"],
+    ["HTTP client", "HTTP クライアント", "scanner/http_client.py",
+     "Shared by all checks: same host only, no redirects, a request budget, short timeouts.",
+     "全検査で共通。同じホストのみ、リダイレクトを追わない、リクエスト数の上限、短いタイムアウト。"],
+    ["Config + OpenAPI", "設定と OpenAPI", "scanner/config.py · scanner/openapi_check.py",
+     "Reads apiscan.yml; statically checks the OpenAPI file and discovers endpoints to test.",
+     "apiscan.yml を読み込み、OpenAPI ファイルを静的に検査し、検査するエンドポイントを見つけます。"],
+    ["Report + exit code", "レポートと終了コード", "scanner/report.py · scanner/cli.py",
+     "Terminal text, JSON, a GitHub job summary table, and exit code 0 / 1 / 2 that passes or fails the build.",
+     "ターミナル表示、JSON、GitHub のジョブ概要の表、そしてビルドの合否を決める終了コード 0／1／2。"],
+    ["GitHub Action", "GitHub Action", "action/action.yml",
+     "Installs and runs the scanner in the user's job. Inputs reach the shell only through environment variables.",
+     "利用者のジョブでスキャナーをインストールして実行します。入力値は環境変数経由でのみシェルに渡します。"],
+    ["Platform API", "プラットフォーム API", "server/routes/",
+     "auth.py accounts · projects.py tokens and results · agent_mode.py domains, keys, jobs · machine.py endpoints for the scanner and agent · demo.py demo-only routes.",
+     "auth.py アカウント・projects.py トークンと結果・agent_mode.py ドメイン、キー、ジョブ・machine.py スキャナーとエージェント用・demo.py デモ専用。"],
+    ["Security helpers", "セキュリティ部品", "server/security.py · server/dns_verify.py · server/audit.py",
+     "Token hashing, login throttling, bearer-token auth, the DNS TXT check, and the audit log.",
+     "トークンのハッシュ化、ログイン試行の制限、Bearer トークン認証、DNS TXT の確認、監査ログ。"],
+    ["Database", "データベース", "server/models.py",
+     "Users, projects, domain claims, agent keys, jobs, scan runs, audit log (SQLite or PostgreSQL).",
+     "ユーザー、プロジェクト、ドメイン、エージェントキー、ジョブ、スキャン結果、監査ログ（SQLite または PostgreSQL）。"],
+    ["Dashboard", "ダッシュボード", "web/src/ → server/static/app.js",
+     "React + Recharts single-page app: findings, charts, history, agent mode, audit log.",
+     "React + Recharts のシングルページアプリ。指摘、グラフ、履歴、エージェントモード、監査ログ。"],
+    ["Agent", "エージェント", "agent/agent.py",
+     "Polls for jobs over outbound HTTPS, re-checks the target, scans locally, uploads the report or marks the job failed.",
+     "外向きの HTTPS でジョブを取得し、対象を再確認し、ローカルでスキャンして、結果を送信（または失敗を報告）します。"],
+    ["One-command demo", "ワンコマンドのデモ", "demo/launcher.py · start-demo.bat",
+     "Starts both demo APIs, the dashboard and a demo agent in one window, runs the first scans and opens the browser logged in.",
+     "2 つのデモ API、ダッシュボード、デモエージェントを 1 つのウィンドウで起動し、最初のスキャンを行い、ログイン済みのブラウザを開きます。"],
+    ["Demo APIs + tests", "デモ API とテスト", "demo_apis/ · tests/",
+     "A vulnerable API and its fixed twin; 99 tests including end-to-end runs over real HTTP.",
+     "脆弱な API と修正版。実際の HTTP で動かす結合テストを含む 99 個のテスト。"]
+  ];
+
+  // S(from, to, kind, enLabel, jaLabel, enBody, jaBody, codeFile)
+  function S(from, to, kind, en, ja, enB, jaB, code) { return { from: from, to: to, kind: kind, en: en, ja: ja, enB: enB, jaB: jaB, code: code || "" }; }
+  function N(x, y, w, zone, en, ja) { return { x: x, y: y, w: w, h: 62, zone: zone, en: en, ja: ja }; }
+
+  var PLATFORM_NODES = {
+    web:   N(730, 112, 200, "plat", ["Web dashboard", "React · Recharts"], ["Web ダッシュボード", "React・Recharts"]),
+    flask: N(730, 300, 200, "plat", ["API server", "Flask"], ["API サーバー", "Flask"]),
+    db:    N(730, 450, 200, "plat", ["Database", "SQLite · PostgreSQL"], ["データベース", "SQLite・PostgreSQL"])
+  };
+  function withPlatform(nodes) { for (var k in PLATFORM_NODES) nodes[k] = PLATFORM_NODES[k]; return nodes; }
+
+  var MODES = [
+    {
+      name: { en: "CI mode", ja: "CI モード" },
+      note: {
+        en: "The main mode. The scanner is a GitHub Action. On every push it tests a temporary copy of the developer's API running on localhost inside the CI runner.",
+        ja: "メインの方式です。スキャナーは GitHub Action として動き、push のたびに、CI ランナーの中の localhost で動く開発者の API の一時的なコピーを検査します。"
+      },
+      zones: [
+        { x: 30, y: 40, w: 280, h: 200, cls: "company", en: "DEVELOPER", ja: "開発者" },
+        { x: 340, y: 40, w: 220, h: 200, cls: "net", en: "GITHUB", ja: "GITHUB" },
+        { x: 30, y: 270, w: 530, h: 250, cls: "company", en: "GITHUB ACTIONS RUNNER · TEMPORARY", ja: "GITHUB ACTIONS ランナー（一時的な実行環境）" },
+        { x: 590, y: 40, w: 280, h: 480, cls: "plat", en: "PLATFORM", ja: "プラットフォーム" }
+      ],
+      legend: [
+        ["platform", "Platform", "プラットフォーム"],
+        ["company", "Owner side", "利用者側"],
+        ["scan", "Scan traffic (localhost only)", "スキャン通信（localhost のみ）"],
+        ["gh", "GitHub", "GitHub"],
+        ["blocked", "Failed / refused", "失敗・拒否"]
+      ],
+      nodes: withPlatform({
+        dev:     N(170, 112, 200, "company", ["Developer", "git push · browser"], ["開発者", "git push・ブラウザ"]),
+        repo:    N(450, 168, 190, "net", ["GitHub repository", "code + workflow"], ["GitHub リポジトリ", "コード＋ワークフロー"]),
+        scanner: N(170, 420, 200, "company", ["Scanner", "python -m scanner"], ["スキャナー", "python -m scanner"]),
+        apicopy: N(450, 420, 190, "company", ["Their API (copy)", "127.0.0.1:8000"], ["利用者の API（コピー）", "127.0.0.1:8000"])
+      }),
+      scenarios: [
+        {
+          name: { en: "Push finds a problem", ja: "push で問題を発見" },
+          steps: [
+            S("dev", "web", "company", "Sign up · create project", "登録・プロジェクト作成",
+              "The developer creates an account (email confirmed, password stored as an scrypt hash) and a project for their repository.",
+              "開発者がアカウントを作成し（メール確認あり、パスワードは scrypt でハッシュ化）、リポジトリ用のプロジェクトを作ります。",
+              "server/routes/auth.py · server/routes/projects.py"),
+            S("flask", "db", "platform", "Save project + token hash", "プロジェクト＋トークンのハッシュを保存",
+              "The server creates a random project token (scn_…). Only its SHA-256 hash is stored, so even a database leak reveals no usable token.",
+              "サーバーがランダムなプロジェクトトークン（scn_…）を作ります。保存するのは SHA-256 のハッシュだけなので、データベースが漏れても使えるトークンは出ません。",
+              "server/security.py → new_token(), hash_token()"),
+            S("flask", "web", "platform", "Show token once + workflow", "トークン（1 回だけ）と設定を表示",
+              "The dashboard shows the token once, plus a ready-to-copy GitHub Actions workflow.",
+              "ダッシュボードにトークンを 1 回だけ表示し、コピーして使える GitHub Actions のワークフローも表示します。",
+              "server/routes/projects.py → workflow_snippet()"),
+            S("dev", "repo", "company", "Add workflow + apiscan.yml", "ワークフローと apiscan.yml を追加",
+              "The developer adds the workflow and a scan config naming the endpoints to test, and saves the token as the secret API_SCANNER_TOKEN. Done once.",
+              "開発者がワークフローと、検査するエンドポイントを書いたスキャン設定を追加し、トークンをシークレット API_SCANNER_TOKEN に保存します。最初の 1 回だけです。",
+              "examples/example-workflow.yml · demo_apis/apiscan.yml"),
+            S("dev", "repo", "company", "git push · pull request", "push・プルリクエスト",
+              "Every push or pull request starts the workflow automatically.",
+              "push やプルリクエストのたびに、ワークフローが自動で始まります。",
+              ".github/workflows/"),
+            S("repo", "apicopy", "gh", "Start the API on localhost", "API を localhost で起動",
+              "GitHub starts a temporary runner, checks out the code, and starts the developer's API on 127.0.0.1 inside it.",
+              "GitHub が一時的な実行環境（ランナー）を用意し、コードを取得して、開発者の API をその中の 127.0.0.1 で起動します。",
+              "your workflow: \"Start the API\" step"),
+            S("repo", "scanner", "gh", "Run the Action", "Action を実行",
+              "The Action installs the scanner and runs it with the config. Inputs reach the shell only through environment variables, so they cannot inject commands.",
+              "Action がスキャナーをインストールし、設定を使って実行します。入力値は環境変数経由でのみシェルに渡すため、コマンドを注入できません。",
+              "action/action.yml"),
+            S("scanner", "apicopy", "scan", "Guard, then 4 checks", "ガード確認→4 つの検査",
+              "First the target guard confirms 127.0.0.1 is local. Then: authentication, SQL injection (read-only probes), access control, and rate limiting last, because it deliberately triggers the limiter.",
+              "まずターゲットガードが 127.0.0.1 はローカルだと確認します。続いて認証、SQL インジェクション（データを変更しない入力）、アクセス制御、最後にレート制限（制限をわざと発動させるため最後）を実行します。",
+              "scanner/guard.py → scanner/checks/__init__.py run_all()"),
+            S("apicopy", "scanner", "scan", "Responses → findings", "レスポンス→指摘",
+              "Each check turns status codes and response bodies into findings with a severity, confidence, evidence and a fix. Traffic never leaves the runner.",
+              "各検査がステータスコードと応答本文から、重要度・確信度・根拠・修正方法付きの指摘を作ります。通信はランナーの外に出ません。",
+              "scanner/checks/*.py · scanner/findings.py"),
+            S("scanner", "flask", "company", "Upload report (Bearer token)", "レポートを送信（Bearer トークン）",
+              "The scanner sends the JSON report with Authorization: Bearer scn_…. The token comes from the SCANNER_TOKEN environment variable, never a command-line flag.",
+              "スキャナーが Authorization: Bearer scn_… を付けて JSON レポートを送信します。トークンはコマンドの引数ではなく、環境変数 SCANNER_TOKEN から読みます。",
+              "scanner/platform_client.py → server/routes/machine.py"),
+            S("flask", "db", "platform", "Check target · save · audit", "対象を確認・保存・監査ログ",
+              "The server matches the token hash, accepts the report only for a localhost or verified target, stores the run, and writes an audit entry.",
+              "サーバーはトークンのハッシュを照合し、localhost か確認済みの対象のレポートだけを受け付けて保存し、監査ログに記録します。",
+              "server/routes/machine.py → upload_results()"),
+            S("scanner", "repo", "blocked", "Exit code 1 → job fails ❌", "終了コード 1 → ジョブ失敗 ❌",
+              "A high-severity finding gives exit code 1, so the job fails and the pull request gets a red ❌. A summary table is added to the run's page.",
+              "重大な指摘があると終了コード 1 になり、ジョブが失敗してプルリクエストに赤い ❌ が付きます。実行ページには概要の表が追加されます。",
+              "scanner/report.py → exit_code(), to_markdown()"),
+            S("repo", "dev", "gh", "See ❌ and the summary", "❌ と概要を確認",
+              "The developer sees the ❌ on the pull request and the findings table on the Actions page.",
+              "開発者はプルリクエストの ❌ と、Actions ページの指摘一覧を確認します。",
+              ""),
+            S("flask", "web", "ok", "Charts + how to fix", "グラフと修正方法",
+              "The dashboard shows the findings, why they matter, how to fix them, and the history across scans.",
+              "ダッシュボードに、指摘・その重要性・修正方法と、スキャンごとの履歴を表示します。",
+              "web/src/pages/Project.jsx")
+          ]
+        },
+        {
+          name: { en: "Fix passes ✅", ja: "修正して合格 ✅" },
+          steps: [
+            S("dev", "repo", "company", "Push the fix", "修正を push",
+              "The developer fixes the code (for example, a parameterised query) and pushes again.",
+              "開発者がコードを修正（例：パラメータ化クエリに変更）して、もう一度 push します。", ""),
+            S("repo", "apicopy", "gh", "Start the new version", "新しいバージョンを起動",
+              "A fresh runner starts the new version of the API on localhost.",
+              "新しいランナーで、新しいバージョンの API を localhost で起動します。", ""),
+            S("scanner", "apicopy", "scan", "Run the same checks", "同じ検査を実行",
+              "The same checks run against the new version.",
+              "新しいバージョンに同じ検査を行います。", "scanner/checks/"),
+            S("scanner", "flask", "company", "Upload report", "レポートを送信",
+              "The new report is uploaded to the platform.",
+              "新しいレポートをプラットフォームに送信します。", "server/routes/machine.py"),
+            S("scanner", "repo", "ok", "Exit code 0 → ✅", "終了コード 0 → ✅",
+              "No finding at or above fail_on remains, so the job passes and the pull request can be merged.",
+              "fail_on 以上の指摘がなくなったので、ジョブが合格し、プルリクエストをマージできます。", "scanner/report.py → exit_code()"),
+            S("flask", "web", "ok", "History shows the fix", "履歴に修正が残る",
+              "The history chart shows the findings dropping to zero.",
+              "履歴のグラフで、指摘が 0 になったことが分かります。", "web/src/components.jsx → HistoryChart")
+          ]
+        },
+        {
+          name: { en: "Outside target refused", ja: "外部の対象を拒否" },
+          steps: [
+            S("dev", "repo", "neutral", "Target set to bank.example", "対象を bank.example に変更",
+              "Someone edits the workflow so the scanner points at a domain that is not theirs.",
+              "誰かがワークフローを書き換え、自分のものではないドメインをスキャン対象にします。", ""),
+            S("repo", "scanner", "gh", "Run the Action", "Action を実行",
+              "The scanner starts with that target.",
+              "その対象でスキャナーが起動します。", "action/action.yml"),
+            S("scanner", "flask", "company", "Is this host verified?", "このホストは確認済み？",
+              "The target guard sees a public host, so before sending anything it asks the platform. (Without a platform URL it refuses at once.)",
+              "ターゲットガードは公開ホストだと判断し、何も送る前にプラットフォームに問い合わせます（プラットフォームの URL がなければ、その場で拒否します）。",
+              "scanner/guard.py · scanner/platform_client.py → is_target_verified()"),
+            S("flask", "db", "platform", "No verified domain + log", "確認済みドメインなし＋記録",
+              "There is no DNS-verified claim for bank.example in this project, and the attempt is logged.",
+              "このプロジェクトに bank.example の DNS 確認済みの記録はなく、その試みを記録します。",
+              "server/routes/machine.py → verify_target()"),
+            S("flask", "scanner", "blocked", "allowed: false ✖", "allowed: false ✖",
+              "The platform answers that the host is not allowed.",
+              "プラットフォームが「許可されていない」と返します。", ""),
+            S("scanner", "repo", "blocked", "Refused: exit code 2", "拒否：終了コード 2",
+              "The scanner stops with exit code 2. Zero requests were sent to bank.example.",
+              "スキャナーは終了コード 2 で停止します。bank.example にはリクエストを 1 つも送っていません。",
+              "scanner/cli.py")
+          ]
+        }
+      ]
+    },
+    {
+      name: { en: "Agent mode", ja: "エージェントモード" },
+      note: {
+        en: "For APIs that are already deployed, such as staging or production. The owner proves control of the domain with DNS, and an agent on their own machine runs the scans.",
+        ja: "ステージングや本番など、すでに公開している API 向けです。所有者は DNS でドメインの管理を証明し、自分のマシン上のエージェントがスキャンを実行します。"
+      },
+      zones: [
+        { x: 30, y: 40, w: 280, h: 480, cls: "company", en: "OWNER'S NETWORK", ja: "所有者のネットワーク" },
+        { x: 340, y: 40, w: 220, h: 480, cls: "net", en: "INTERNET", ja: "インターネット" },
+        { x: 590, y: 40, w: 280, h: 480, cls: "plat", en: "PLATFORM", ja: "プラットフォーム" }
+      ],
+      legend: [
+        ["platform", "Platform", "プラットフォーム"],
+        ["company", "Owner side", "利用者側"],
+        ["scan", "Scan traffic (owner's own IP)", "スキャン通信（所有者自身の IP）"],
+        ["dns", "DNS lookup", "DNS 照会"],
+        ["blocked", "Blocked", "ブロック"]
+      ],
+      nodes: withPlatform({
+        admin:    N(170, 112, 200, "company", ["Owner", "browser"], ["所有者", "ブラウザ"]),
+        agent:    N(170, 300, 200, "company", ["Agent", "python -m agent"], ["エージェント", "python -m agent"]),
+        target:   N(170, 450, 200, "company", ["Owner's API", "api.company.com"], ["所有者の API", "api.company.com"]),
+        dns:      N(450, 222, 184, "net", ["DNS", "TXT record"], ["DNS", "TXT レコード"]),
+        outsider: N(450, 450, 184, "net", ["Outsider", "not the owner"], ["第三者", "所有者ではない"])
+      }),
+      scenarios: [
+        {
+          name: { en: "Normal scan", ja: "通常のスキャン" },
+          steps: [
+            S("admin", "web", "company", "Add domain", "ドメインを追加",
+              "The owner logs in, opens Agent mode and enters the domain to scan, for example api.company.com.",
+              "所有者がログインしてエージェントモードを開き、スキャンしたいドメイン（例：api.company.com）を入力します。",
+              "server/routes/agent_mode.py → add_domain()"),
+            S("flask", "db", "platform", "Save a random challenge", "ランダムな確認値を保存",
+              "The server creates a random challenge for this project and domain.",
+              "サーバーが、このプロジェクトとドメイン用のランダムな確認値を作ります。",
+              "server/models.py → DomainClaim"),
+            S("flask", "web", "platform", "Show the TXT value", "TXT の値を表示",
+              "The dashboard shows the record to publish: apiscanner-verify=<challenge>, with copy buttons.",
+              "ダッシュボードに、公開するレコード apiscanner-verify=<確認値> をコピーボタン付きで表示します。", ""),
+            S("admin", "dns", "company", "Publish the TXT record", "TXT レコードを公開",
+              "The owner adds the record at their DNS provider. Only someone who controls the domain can do this.",
+              "所有者が DNS サービスでレコードを追加します。ドメインを管理している人にしかできません。", ""),
+            S("flask", "dns", "dns", "Verify: look up TXT", "確認：TXT を照会",
+              "The owner presses Verify; the server looks up the domain's TXT records. An ordinary DNS query, not a scan.",
+              "「確認」を押すと、サーバーがドメインの TXT レコードを照会します。通常の DNS 問い合わせで、スキャンではありません。",
+              "server/dns_verify.py → txt_record_matches()"),
+            S("dns", "flask", "ok", "Challenge found ✔", "確認値が一致 ✔",
+              "The record matches, so the owner has proved control of the domain (the same idea as Let's Encrypt DNS-01).",
+              "レコードが一致したので、所有者がドメインを管理していることが証明されました（Let's Encrypt の DNS-01 と同じ考え方）。", ""),
+            S("admin", "web", "company", "Create agent key", "エージェントキーを作成",
+              "The dashboard creates an agent key (agt_…), shows it once, and stores only its hash.",
+              "ダッシュボードがエージェントキー（agt_…）を作成し、1 回だけ表示して、ハッシュだけを保存します。",
+              "server/routes/agent_mode.py → create_agent_key()"),
+            S("admin", "agent", "company", "Start the agent", "エージェントを起動",
+              "The owner starts the agent on their machine. The key is read from the AGENT_KEY environment variable, so it is not visible in the process list.",
+              "所有者が自分のマシンでエージェントを起動します。キーは環境変数 AGENT_KEY から読むため、プロセス一覧には表示されません。",
+              "agent/agent.py → main()"),
+            S("agent", "flask", "company", "Poll: any job?", "ポーリング：ジョブは？",
+              "Every few seconds the agent calls out over HTTPS. No inbound firewall port is needed. After errors it backs off: 5 s, 10 s, 20 s … up to 5 minutes.",
+              "エージェントは数秒ごとに外向きの HTTPS で問い合わせます。受信ポートは不要です。エラーの後は 5 秒、10 秒、20 秒…と最大 5 分まで間隔を空けます。",
+              "agent/agent.py → poll_forever()"),
+            S("admin", "web", "company", "Queue a scan", "スキャンを予約",
+              "The owner enters https://api.company.com and presses Queue scan.",
+              "所有者が https://api.company.com を入力して「Queue scan」を押します。",
+              "server/routes/agent_mode.py → queue_job()"),
+            S("flask", "dns", "dns", "Re-check TXT live", "TXT をその場で再確認",
+              "Before creating the job the server looks the record up again. If it is gone, the claim is revoked and the job refused.",
+              "ジョブを作る前に、サーバーがレコードをもう一度照会します。なくなっていれば確認を取り消し、ジョブを拒否します。",
+              "server/routes/agent_mode.py → recheck_domain()"),
+            S("flask", "agent", "platform", "Job claimed: queued → running", "ジョブ取得：queued → running",
+              "The next poll claims the job with a conditional UPDATE … WHERE status='queued', so two agents can never take the same job.",
+              "次のポーリングで、条件付きの UPDATE … WHERE status='queued' によりジョブを取得します。2 つのエージェントが同じジョブを取ることはありません。",
+              "server/routes/machine.py → next_job()"),
+            S("agent", "flask", "company", "Agent double-checks the host", "エージェントも対象を再確認",
+              "The agent does not trust the server blindly: its own target guard asks the platform again before sending any request.",
+              "エージェントはサーバーをそのまま信用せず、自身のターゲットガードがリクエストを送る前にもう一度プラットフォームに確認します。",
+              "agent/agent.py → run_job() · scanner/guard.py"),
+            S("agent", "target", "scan", "Run 4 checks", "4 つの検査を実行",
+              "The checks run from the owner's own machine, so the API sees the owner's own IP address.",
+              "検査は所有者自身のマシンから行われるため、API から見える送信元は所有者自身の IP アドレスです。",
+              "scanner/engine.py → run_scan() · scanner/checks/"),
+            S("target", "agent", "scan", "Responses → findings", "レスポンス→指摘",
+              "The agent turns the responses into findings on the spot.",
+              "エージェントがその場でレスポンスを指摘に変換します。", "scanner/report.py"),
+            S("agent", "flask", "company", "Upload with job id → done", "ジョブ ID 付きで送信 → done",
+              "The report is uploaded with the agent key and job id; the server checks the job belongs to this project and target and is running for this agent, then marks it done.",
+              "エージェントキーとジョブ ID を付けてレポートを送信します。サーバーはジョブがこのプロジェクトと対象のもので、このエージェントが実行中であることを確認し、done にします。",
+              "server/routes/machine.py → upload_results()"),
+            S("flask", "web", "ok", "Results on the dashboard", "ダッシュボードに結果",
+              "The dashboard shows the agent-mode run. The platform never sent a single request to the owner's API.",
+              "ダッシュボードにエージェントモードの結果が表示されます。プラットフォームは所有者の API に一度もリクエストを送っていません。",
+              "web/src/pages/Project.jsx")
+          ]
+        },
+        {
+          name: { en: "Outsider blocked", ja: "第三者をブロック" },
+          steps: [
+            S("outsider", "web", "neutral", "Sign up · add bank.example", "登録・bank.example を追加",
+              "Someone who does not own bank.example signs up and adds that domain.",
+              "bank.example の所有者ではない人が登録し、そのドメインを追加します。", "server/routes/agent_mode.py"),
+            S("flask", "web", "platform", "Show TXT value", "TXT の値を表示",
+              "They get a challenge to publish in bank.example's DNS, like anyone else.",
+              "他の人と同じく、bank.example の DNS に公開する確認値が渡されます。", ""),
+            S("flask", "dns", "dns", "Verify: look up TXT", "確認：TXT を照会",
+              "They press Verify and the server looks up bank.example's TXT records.",
+              "「確認」を押すと、サーバーが bank.example の TXT レコードを照会します。", "server/dns_verify.py"),
+            S("dns", "flask", "blocked", "No challenge ✖", "確認値なし ✖",
+              "They cannot edit bank.example's DNS, so the challenge is not there.",
+              "bank.example の DNS を編集できないため、確認値は存在しません。", ""),
+            S("flask", "db", "platform", "Stays unverified + log", "未確認のまま＋記録",
+              "The domain stays unverified; the failed attempt is logged with time and IP address.",
+              "ドメインは未確認のままで、失敗した試みが時刻と IP アドレスと共に記録されます。", "server/audit.py"),
+            S("flask", "web", "blocked", "Queue scan → 403", "スキャン予約 → 403",
+              "Queuing a scan is refused. No job exists, no agent receives anything, and bank.example is never contacted.",
+              "スキャンの予約は拒否されます。ジョブは作られず、どのエージェントにも何も届かず、bank.example には一切アクセスしません。",
+              "server/routes/agent_mode.py → queue_job()")
+          ]
+        },
+        {
+          name: { en: "Record removed later", ja: "後から TXT が削除" },
+          steps: [
+            S("admin", "dns", "neutral", "TXT record removed", "TXT レコードが削除",
+              "Later the record is removed, for example because the domain was sold or the person who set it up left.",
+              "後日、ドメインの売却や担当者の退職などでレコードが削除されます。", ""),
+            S("admin", "web", "company", "Queue a scan", "スキャンを予約",
+              "Someone queues a scan on the old project.",
+              "古いプロジェクトで誰かがスキャンを予約します。", "server/routes/agent_mode.py"),
+            S("flask", "dns", "dns", "Re-check TXT", "TXT を再確認",
+              "The server looks the record up again before creating the job.",
+              "ジョブを作る前に、サーバーがレコードをもう一度照会します。", "server/routes/agent_mode.py → recheck_domain()"),
+            S("dns", "flask", "blocked", "Record missing ✖", "レコードなし ✖",
+              "The record is gone.",
+              "レコードがなくなっています。", ""),
+            S("flask", "db", "platform", "Revoke + log", "取り消し＋記録",
+              "The claim is marked unverified and a domain_revoked entry is written to the audit log.",
+              "ドメインを未確認に戻し、監査ログに domain_revoked を記録します。", "server/audit.py"),
+            S("flask", "web", "blocked", "Refused: verify again", "拒否：再確認が必要",
+              "The dashboard says the domain must be verified again. No job reaches any agent.",
+              "ダッシュボードに再確認が必要と表示されます。どのエージェントにもジョブは届きません。", "")
+          ]
+        }
+      ]
+    }
+  ];
+
+  var KINDS = ["base", "platform", "company", "scan", "dns", "gh", "blocked", "ok", "neutral"];
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var DUR = reduce ? 0 : 1100, HOLD = 2100;
+
+  var state = { mode: 0, sc: 0, i: 0, playing: false, lang: "en" };
+  try { var saved = localStorage.getItem("scannerLang"); if (saved === "ja" || saved === "en") state.lang = saved; } catch (e) {}
+  var hash = location.hash.replace("#", "");
+  if (hash === "ja" || hash === "en") state.lang = hash;
+
+  var svg = document.getElementById("d");
+  function el(tag, attrs, parent) {
+    var e = document.createElementNS(NS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  var defs = el("defs", {}, svg);
+  KINDS.forEach(function (k) {
+    var m = el("marker", { id: "m-" + k, viewBox: "0 0 10 10", refX: "8", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+    el("path", { d: "M0,0 L10,5 L0,10 z", "class": "mk-" + k }, m);
+  });
+  var zoneLayer = el("g", {}, svg);
+  var baseLayer = el("g", {}, svg);
+  var actLayer = el("g", {}, svg);
+  var nodeLayer = el("g", {}, svg);
+  var lblLayer = el("g", {}, svg);
+  var packet = el("circle", { r: 7, "class": "pk pf-platform", cx: -20, cy: -20 }, svg);
+
+  var zoneLabels = [], nodeEls = {};
+
+  function mode() { return MODES[state.mode]; }
+  function nodes() { return mode().nodes; }
+  function steps() { return mode().scenarios[state.sc].steps; }
+
+  function drawMode() {
+    clear(zoneLayer); clear(nodeLayer); zoneLabels = []; nodeEls = {};
+    mode().zones.forEach(function (z) {
+      el("rect", { x: z.x, y: z.y, width: z.w, height: z.h, rx: 14, "class": "zone z-" + z.cls }, zoneLayer);
+      var t = el("text", { x: z.x + 14, y: z.y + 24, "class": "zlabel zl-" + z.cls }, zoneLayer);
+      zoneLabels.push({ t: t, z: z });
+    });
+    var ns = nodes();
+    Object.keys(ns).forEach(function (id) {
+      var n = ns[id];
+      var g = el("g", { "class": "node " + n.zone }, nodeLayer);
+      el("rect", { x: n.x - n.w / 2, y: n.y - n.h / 2, width: n.w, height: n.h, rx: 10 }, g);
+      var t1 = el("text", { x: n.x, y: n.y - 3, "text-anchor": "middle", "class": "nname" }, g);
+      var t2 = el("text", { x: n.x, y: n.y + 17, "text-anchor": "middle", "class": "nsub" }, g);
+      nodeEls[id] = { g: g, t1: t1, t2: t2 };
+    });
+  }
+
+  // Point where the line from a box's centre in direction (dx, dy) leaves the box.
+  function edgePoint(n, dx, dy) {
+    var hw = n.w / 2 + 6, hh = n.h / 2 + 6;
+    var tx = dx !== 0 ? hw / Math.abs(dx) : Infinity;
+    var ty = dy !== 0 ? hh / Math.abs(dy) : Infinity;
+    var t = Math.min(tx, ty);
+    return [n.x + dx * t, n.y + dy * t];
+  }
+  // Arrow between two boxes, shifted 8px to the right of travel so A→B and B→A sit side by side.
+  function seg(from, to) {
+    var a = nodes()[from], b = nodes()[to];
+    var dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+    dx /= L; dy /= L;
+    var off = 8, px = -dy * off, py = dx * off;
+    var p1 = edgePoint(a, dx, dy), p2 = edgePoint(b, -dx, -dy);
+    return [p1[0] + px, p1[1] + py, p2[0] + px, p2[1] + py];
+  }
+
+  function drawBase() {
+    clear(baseLayer);
+    var seen = {};
+    steps().forEach(function (s) {
+      var key = s.from + ">" + s.to;
+      if (seen[key]) return;
+      seen[key] = true;
+      var p = seg(s.from, s.to);
+      el("line", { x1: p[0], y1: p[1], x2: p[2], y2: p[3], "class": "edge-base", "marker-end": "url(#m-base)" }, baseLayer);
+    });
+  }
+
+  var raf = null, timer = null;
+  function stopAnim() { if (raf) cancelAnimationFrame(raf); raf = null; if (timer) clearTimeout(timer); timer = null; }
+
+  function drawLabel(s, p) {
+    clear(lblLayer);
+    var mx = (p[0] + p[2]) / 2, my = (p[1] + p[3]) / 2;
+    var g = el("g", {}, lblLayer);
+    var bg = el("rect", { "class": "lblbg k-" + s.kind, rx: 6 }, g);
+    var t = el("text", { x: mx, y: my + 4, "text-anchor": "middle", "class": "lbltx tf-" + s.kind }, g);
+    t.textContent = s[state.lang];
+    var bb = t.getBBox();
+    bg.setAttribute("x", bb.x - 8); bg.setAttribute("y", bb.y - 4);
+    bg.setAttribute("width", bb.width + 16); bg.setAttribute("height", bb.height + 8);
+    // On short arrows the label would cover the boxes, so move it off to the side of the arrow.
+    var dx = p[2] - p[0], dy = p[3] - p[1], len = Math.hypot(dx, dy);
+    var ux = dx / len, uy = dy / len;
+    var extent = Math.abs(ux) * (bb.width + 16) + Math.abs(uy) * (bb.height + 8);
+    if (extent + 12 > len) {
+      var k = 46;
+      g.setAttribute("transform", "translate(" + (-uy * k) + "," + (ux * k) + ")");
+    }
+  }
+
+  function showStep(animate) {
+    var s = steps()[state.i];
+    if (raf) cancelAnimationFrame(raf); raf = null;
+    clear(actLayer);
+    Object.keys(nodeEls).forEach(function (id) { nodeEls[id].g.classList.toggle("active", id === s.from || id === s.to); });
+    var p = seg(s.from, s.to);
+    var line = el("line", { x1: p[0], y1: p[1], x2: p[0], y2: p[1], "class": "edge-act k-" + s.kind, "marker-end": "url(#m-" + s.kind + ")" }, actLayer);
+    packet.setAttribute("class", "pk pf-" + s.kind);
+    drawLabel(s, p);
+    updateCaption();
+
+    function place(f) {
+      var x = p[0] + (p[2] - p[0]) * f, y = p[1] + (p[3] - p[1]) * f;
+      line.setAttribute("x2", x); line.setAttribute("y2", y);
+      packet.setAttribute("cx", x); packet.setAttribute("cy", y);
+    }
+    if (!animate || DUR === 0) { place(1); return; }
+    var start = null;
+    function frame(ts) {
+      if (start === null) start = ts;
+      var f = Math.min(1, (ts - start) / DUR);
+      var e = f < 0.5 ? 2 * f * f : 1 - Math.pow(-2 * f + 2, 2) / 2;   // ease in-out
+      place(e);
+      if (f < 1) raf = requestAnimationFrame(frame); else raf = null;
+    }
+    place(0);
+    raf = requestAnimationFrame(frame);
+  }
+
+  function go(i, animate) {
+    var list = steps();
+    state.i = Math.max(0, Math.min(list.length - 1, i));
+    if (timer) clearTimeout(timer); timer = null;
+    showStep(animate !== false);
+    updateButtons();
+    if (state.playing) {
+      timer = setTimeout(function () {
+        if (state.i < steps().length - 1) go(state.i + 1, true);
+        else setPlaying(false);
+      }, DUR + HOLD);
+    }
+  }
+
+  function setPlaying(p) {
+    state.playing = p;
+    if (p) {
+      if (state.i >= steps().length - 1) state.i = 0;
+      go(state.i, true);
+    } else {
+      if (timer) clearTimeout(timer); timer = null;
+    }
+    updateButtons();
+  }
+
+  var capStep = document.getElementById("capStep"), capTitle = document.getElementById("capTitle"),
+      capBody = document.getElementById("capBody"), capRoute = document.getElementById("capRoute"),
+      capCode = document.getElementById("capCode");
+  var bPrev = document.getElementById("bPrev"), bPlay = document.getElementById("bPlay"),
+      bNext = document.getElementById("bNext"), bRestart = document.getElementById("bRestart");
+  var stepList = document.getElementById("steps"), scenBox = document.getElementById("scen"),
+      modeBox = document.getElementById("modes"), legendBox = document.getElementById("legend"),
+      phaseNote = document.getElementById("phaseNote"), codeMap = document.getElementById("codemap");
+
+  function updateCaption() {
+    var L = state.lang, u = UI[L], list = steps(), s = list[state.i], ns = nodes();
+    capStep.textContent = u.stepOf(state.i + 1, list.length);
+    clear(capTitle);
+    var dot = document.createElement("i"); dot.className = "dot d-" + s.kind; capTitle.appendChild(dot);
+    capTitle.appendChild(document.createTextNode(s[L]));
+    capBody.textContent = L === "en" ? s.enB : s.jaB;
+    capRoute.textContent = ns[s.from][L][0] + "  →  " + ns[s.to][L][0];
+    clear(capCode);
+    if (s.code) {
+      capCode.appendChild(document.createTextNode(u.code + " "));
+      var c = document.createElement("code"); c.textContent = s.code; capCode.appendChild(c);
+    }
+    var items = stepList.querySelectorAll("button");
+    for (var k = 0; k < items.length; k++) {
+      if (k === state.i) items[k].setAttribute("aria-current", "step"); else items[k].removeAttribute("aria-current");
+    }
+  }
+
+  function updateButtons() {
+    var u = UI[state.lang];
+    bPlay.textContent = state.playing ? u.pause : u.play;
+    bPrev.disabled = state.i === 0;
+    bNext.disabled = state.i === steps().length - 1;
+  }
+
+  function buildStepList() {
+    clear(stepList);
+    var L = state.lang;
+    steps().forEach(function (s, k) {
+      var li = document.createElement("li");
+      var b = document.createElement("button");
+      b.type = "button";
+      b.id = "step-" + state.mode + "-" + state.sc + "-" + k;
+      var n = document.createElement("span"); n.className = "num"; n.textContent = String(k + 1);
+      var d = document.createElement("i"); d.className = "dot d-" + s.kind;
+      var t = document.createElement("span"); t.textContent = s[L];
+      b.appendChild(n); b.appendChild(d); b.appendChild(t);
+      b.addEventListener("click", function () { setPlaying(false); go(k, true); });
+      li.appendChild(b); stepList.appendChild(li);
+    });
+  }
+
+  function buildModeTabs() {
+    clear(modeBox);
+    MODES.forEach(function (m, k) {
+      var b = document.createElement("button");
+      b.type = "button"; b.id = "mode-" + k; b.textContent = m.name[state.lang];
+      b.setAttribute("aria-pressed", k === state.mode ? "true" : "false");
+      b.addEventListener("click", function () {
+        if (state.mode === k) return;
+        stopAnim(); state.playing = false; state.mode = k; state.sc = 0; state.i = 0;
+        drawMode(); refreshAll(); go(0, false);
+      });
+      modeBox.appendChild(b);
+    });
+  }
+
+  function buildScenarioTabs() {
+    clear(scenBox);
+    mode().scenarios.forEach(function (sc, k) {
+      var b = document.createElement("button");
+      b.type = "button"; b.id = "scen-" + state.mode + "-" + k; b.textContent = sc.name[state.lang];
+      b.setAttribute("aria-pressed", k === state.sc ? "true" : "false");
+      b.addEventListener("click", function () {
+        if (state.sc === k) return;
+        stopAnim(); state.playing = false; state.sc = k; state.i = 0;
+        buildScenarioTabs(); drawBase(); buildStepList(); go(0, false);
+      });
+      scenBox.appendChild(b);
+    });
+  }
+
+  function buildLegend() {
+    clear(legendBox);
+    var idx = state.lang === "en" ? 1 : 2;
+    mode().legend.forEach(function (item) {
+      var sp = document.createElement("span");
+      var d = document.createElement("i"); d.className = "dot d-" + item[0];
+      sp.appendChild(d); sp.appendChild(document.createTextNode(item[idx]));
+      legendBox.appendChild(sp);
+    });
+  }
+
+  function buildCodeMap() {
+    clear(codeMap);
+    var ja = state.lang === "ja";
+    CODE_MAP.forEach(function (row) {
+      var tr = document.createElement("tr");
+      var a = document.createElement("td"); a.className = "part"; a.textContent = ja ? row[1] : row[0];
+      // Several files are listed with " · "; put each one on its own line.
+      var b = document.createElement("td");
+      row[2].split(" · ").forEach(function (path, n) {
+        if (n) b.appendChild(document.createElement("br"));
+        var c = document.createElement("code"); c.textContent = path; b.appendChild(c);
+      });
+      var d = document.createElement("td"); d.textContent = ja ? row[4] : row[3];
+      tr.appendChild(a); tr.appendChild(b); tr.appendChild(d); codeMap.appendChild(tr);
+    });
+  }
+
+  function refreshAll() {
+    var L = state.lang, u = UI[L];
+    document.documentElement.lang = L;
+    var tx = document.querySelectorAll("[data-i18n]");
+    for (var k = 0; k < tx.length; k++) tx[k].textContent = u[tx[k].getAttribute("data-i18n")];
+    document.getElementById("dtitle").textContent = u.diag;
+    phaseNote.textContent = mode().note[L];
+    zoneLabels.forEach(function (z) { z.t.textContent = z.z[L]; });
+    var ns = nodes();
+    Object.keys(nodeEls).forEach(function (id) { nodeEls[id].t1.textContent = ns[id][L][0]; nodeEls[id].t2.textContent = ns[id][L][1]; });
+    bPrev.textContent = u.prev; bNext.textContent = u.next; bRestart.textContent = u.restart;
+    document.getElementById("lang-en").setAttribute("aria-pressed", L === "en" ? "true" : "false");
+    document.getElementById("lang-ja").setAttribute("aria-pressed", L === "ja" ? "true" : "false");
+    buildModeTabs(); buildScenarioTabs(); buildLegend(); drawBase(); buildStepList(); buildCodeMap();
+  }
+
+  function setLang(L) {
+    state.lang = L;
+    try { localStorage.setItem("scannerLang", L); } catch (e) {}
+    refreshAll();
+    var s = steps()[state.i];
+    drawLabel(s, seg(s.from, s.to));
+    updateCaption(); updateButtons();
+  }
+
+  document.getElementById("lang-en").addEventListener("click", function () { setLang("en"); });
+  document.getElementById("lang-ja").addEventListener("click", function () { setLang("ja"); });
+  bPlay.addEventListener("click", function () { setPlaying(!state.playing); });
+  bPrev.addEventListener("click", function () { setPlaying(false); go(state.i - 1, true); });
+  bNext.addEventListener("click", function () { setPlaying(false); go(state.i + 1, true); });
+  bRestart.addEventListener("click", function () { state.playing = false; go(0, false); setPlaying(true); });
+  document.addEventListener("keydown", function (e) {
+    if (e.target && (e.target.tagName === "BUTTON" || e.target.tagName === "INPUT")) return;
+    if (e.key === "ArrowRight") { setPlaying(false); go(state.i + 1, true); }
+    else if (e.key === "ArrowLeft") { setPlaying(false); go(state.i - 1, true); }
+  });
+
+  drawMode();
+  refreshAll();
+  go(0, false);
+})();
+</script>
+
+</body>
+</html>

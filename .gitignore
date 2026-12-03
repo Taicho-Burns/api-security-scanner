@@ -1,10 +1,16 @@
+# Python's compiled files and the test cache
 __pycache__/
-*.pyc
-*.db
-platform.db
+*.py[cod]
 .pytest_cache/
+# Virtual environments, if you create one in the project folder
 .venv/
 venv/
-node_modules/
-scan-report.json
+# Local databases (python -m server creates platform.db) and logs
+*.db
 *.log
+# A scan report written with --json-out
+api-security-report.json
+# Dashboard build tools (recreated by `npm install` in web/)
+web/node_modules/
+# macOS folder settings
+.DS_Store

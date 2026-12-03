@@ -1,0 +1,4 @@
+# Windows batch files must keep Windows line endings (CRLF), or cmd.exe can
+# misread them. Everything else is stored with Unix line endings (LF).
+*.bat text eol=crlf
+* text=auto

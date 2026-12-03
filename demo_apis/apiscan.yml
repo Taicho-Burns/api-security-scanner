@@ -1,0 +1,36 @@
+# Scan config for the two demo APIs. Copy this file into your own project as
+# `apiscan.yml` and change the paths to match your API.
+
+# 127.0.0.1 rather than "localhost": on Windows, "localhost" tries IPv6 first and
+# every connection waits ~2 s before falling back to IPv4.
+target: http://127.0.0.1:8000     # overridden with --target when scanning the secure API
+# openapi: openapi.json           # optional: path to your OpenAPI file (enables the
+#                                 # static check and endpoint discovery)
+fail_on: high                     # high | medium | low
+
+checks:
+  authentication:
+    # Endpoints that must refuse a request with no login.
+    protected_paths:
+      - /api/account
+
+  sql_injection:
+    # Endpoints with a parameter to probe (read-only probes only).
+    endpoints:
+      - path: /api/items
+        param: q
+
+  access_control:
+    # "{id}" is replaced with own_id (user A's object) and other_id (user B's).
+    path: /api/users/{id}/profile
+    own_id: "1"
+    other_id: "2"
+    # In a real project keep the token in a secret and name the variable here:
+    token_env: SCANNER_USER_A_TOKEN
+    # Fallback used only when that variable is not set. This is the demo API's
+    # fake test token, not a real secret.
+    token: token-user-a
+
+  rate_limiting:
+    path: /api/items
+    max_requests: 25              # never more than 100, whatever is written here

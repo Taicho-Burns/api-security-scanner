@@ -1,0 +1,7 @@
+# Files Docker does not need to see when building the images (faster, smaller builds).
+.git
+web/node_modules
+**/__pycache__
+*.db
+tests
+docs

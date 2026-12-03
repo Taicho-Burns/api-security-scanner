@@ -1,11 +1,10 @@
-# Copy this file into your own repository at:
+# Copy this file into YOUR API's repository as:
 #   .github/workflows/api-security.yml
+# and copy demo_apis/apiscan.yml to the root of that repository as apiscan.yml
+# (then change its paths to match your API).
 #
-# It starts YOUR api on localhost inside the CI runner, then scans that
-# copy on every push and pull request. Nothing leaves the runner, so no
-# real server and no one else's API is ever touched.
-#
-# Edit the two marked lines for your project.
+# On every push the job starts your API on localhost inside the CI runner and
+# scans that temporary copy. Nothing leaves the runner.
 
 name: API security
 
@@ -19,24 +18,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 1) Start your API on localhost. Replace with your own start command.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-
-      # 1) Start YOUR api on localhost. Replace with your own start command.
-      - name: Start API
+          python-version: "3.12"
+      - name: Start the API
         run: |
           pip install -r requirements.txt
-          python app.py &        # <-- CHANGE: however your API starts
-          sleep 5                 # give it time to come up
+          python app.py &          # <-- CHANGE: however your API starts
+          sleep 5
 
-      # 2) Scan it. Fails the build (❌ on the pull request) on a high finding.
+      # 2) Scan it. A high-severity finding fails this job (❌ on the pull request).
       - name: API Security Scanner
         uses: Taicho-Burns/api-security-scanner/action@main
         with:
-          target: "http://localhost:8000"   # <-- CHANGE if your port differs
-          openapi: "openapi.json"           # optional static check; remove if none
-          fail-on: "high"
-          # To also send results to your dashboard (Phase 1 platform):
-          # report-url: "https://your-platform.example/api/results"
+          config: apiscan.yml
+          target: http://127.0.0.1:8000     # <-- CHANGE if your port differs
+          # openapi: openapi.json           # optional
+          # Upload results to your dashboard (optional):
+          # platform-url: https://your-dashboard.example.com
           # token: ${{ secrets.API_SCANNER_TOKEN }}
+        env:
+          # Test user A's token for the access-control check (optional).
+          SCANNER_USER_A_TOKEN: ${{ secrets.SCANNER_USER_A_TOKEN }}

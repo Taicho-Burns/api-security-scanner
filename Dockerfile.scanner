@@ -1,12 +1,23 @@
-# The scanner, packaged as a container so the GitHub Action (and the agent)
-# can run it with one command. Build: docker build -f Dockerfile.scanner -t api-scanner .
-FROM python:3.11-slim
+# Scanner + agent image.
+#   Scanner: docker run --rm --network host api-scanner --config apiscan.yml --target http://127.0.0.1:8000
+#   Agent:   docker run --rm -e AGENT_KEY=agt_... --entrypoint python api-scanner -m agent --platform https://...
+# (--network host lets the container reach an API running on the host's localhost; Linux only.)
+# A small official Python image ("slim" = without compilers and extras).
+FROM python:3.12-slim
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir requests pyyaml dnspython
+# Install the packages first: Docker caches this layer, so changing the code
+# does not reinstall them on every build.
+COPY requirements-scanner.txt .
+RUN pip install --no-cache-dir -r requirements-scanner.txt
 
+# Only the code this image runs (no server, no tests).
 COPY scanner/ ./scanner/
+COPY agent/ ./agent/
 
-ENTRYPOINT ["python", "-m", "scanner.cli"]
-# e.g. docker run --network host api-scanner --target http://localhost:8000
+# Run as an unprivileged user rather than root.
+RUN useradd --create-home scanner
+USER scanner
+
+# `docker run api-scanner --target ...` passes its arguments to the scanner.
+ENTRYPOINT ["python", "-m", "scanner"]

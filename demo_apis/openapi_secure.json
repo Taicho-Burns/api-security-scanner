@@ -1,0 +1,29 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Demo API (secure)", "version": "1.0.0" },
+  "servers": [{ "url": "https://api.demo.example" }],
+  "components": {
+    "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } }
+  },
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/api/account": {
+      "get": { "summary": "Account details (login required)", "responses": { "200": { "description": "ok" }, "401": { "description": "no token" } } }
+    },
+    "/api/items": {
+      "get": {
+        "summary": "Search items (public)",
+        "security": [],
+        "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/api/users/{id}/profile": {
+      "get": {
+        "summary": "A user's own profile",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "ok" }, "403": { "description": "not your profile" } }
+      }
+    }
+  }
+}

@@ -1,74 +1,83 @@
+# The GitHub Action. Other repositories use it with:
+#   uses: Taicho-Burns/api-security-scanner/action@main
+# It is a "composite" action: a list of ordinary steps run in the user's job.
 name: "API Security Scanner"
-description: "Scan an API running on localhost in CI for the 4 core security checks. Fails the build on a high-severity finding."
+description: "Scan an API running on localhost inside the CI runner. Fails the job on findings at or above fail-on."
 author: "Edward"
 branding:
   icon: "shield"
   color: "blue"
 
+# Everything a workflow can pass with `with:`. All optional.
 inputs:
-  target:
-    description: "Base URL of the API under test (must be localhost/private in CI mode)"
+  config:
+    description: "Scan config file in your repository (YAML/JSON), e.g. apiscan.yml"
     required: false
-    default: "http://localhost:8000"
+    default: ""
+  target:
+    description: "Base URL of the API under test. Must be localhost/private unless the domain is verified."
+    required: false
+    default: ""
   openapi:
-    description: "Path to an OpenAPI JSON/YAML file for the static check (optional)"
+    description: "Path to your OpenAPI file (optional): enables the static check and endpoint discovery"
     required: false
     default: ""
   fail-on:
-    description: "Minimum severity that fails the build: high | medium | low"
+    description: "Lowest severity that fails the job: high | medium | low"
     required: false
     default: "high"
-  report-url:
-    description: "Platform URL to POST results to (optional)"
+  platform-url:
+    description: "Dashboard URL to upload results to (optional), e.g. https://scanner.example.com"
     required: false
     default: ""
   token:
-    description: "Project token for the platform (store as a GitHub secret)"
+    description: "Project token for the dashboard. Always pass it from a repository secret (e.g. API_SCANNER_TOKEN)."
     required: false
     default: ""
 
 runs:
   using: "composite"
   steps:
+    # Python for the scanner (independent of whatever the user's API uses).
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: "3.11"
+        python-version: "3.12"
 
-    - name: Install scanner
+    # GITHUB_ACTION_PATH is this action's folder; the requirements file is one level up.
+    - name: Install the scanner
       shell: bash
-      run: pip install --quiet requests pyyaml
+      run: pip install --quiet -r "$GITHUB_ACTION_PATH/../requirements-scanner.txt"
 
-    - name: Run API Security Scanner
+    - name: Scan
       shell: bash
+      # Inputs are passed through environment variables and quoted, never
+      # pasted into the script with ${{ }}: a crafted input could otherwise
+      # inject shell commands (GitHub's own hardening advice). PYTHONPATH
+      # points at this action's repository so `python -m scanner` works while
+      # we stay in the user's workspace, where their config/OpenAPI paths are.
       env:
-        SCANNER_TOKEN: ${{ inputs.token }}   # read by the scanner from the environment
+        INPUT_CONFIG: ${{ inputs.config }}
         INPUT_TARGET: ${{ inputs.target }}
-        INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_OPENAPI: ${{ inputs.openapi }}
-        INPUT_REPORT_URL: ${{ inputs.report-url }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_PLATFORM: ${{ inputs.platform-url }}
+        SCANNER_TOKEN: ${{ inputs.token }}
+        PYTHONPATH: ${{ github.action_path }}/..
+      # A bash array keeps every value as ONE argument, even with spaces or quotes in it.
       run: |
-        # Inputs are passed as separate arguments (no eval), so they cannot
-        # be run as shell commands.
-        ws="$GITHUB_WORKSPACE"
-        args=(--target "$INPUT_TARGET" --fail-on "$INPUT_FAIL_ON" --json-out "$ws/scan-report.json")
-        if [ -n "$INPUT_OPENAPI" ]; then
-          # The OpenAPI file is in the user's repo, so make the path absolute.
-          case "$INPUT_OPENAPI" in
-            /*) spec="$INPUT_OPENAPI" ;;
-            *)  spec="$ws/$INPUT_OPENAPI" ;;
-          esac
-          args+=(--openapi "$spec")
-        fi
-        if [ -n "$INPUT_REPORT_URL" ]; then args+=(--report-url "$INPUT_REPORT_URL"); fi
-        # The action lives next to the `scanner/` package; run it from there.
-        cd "$GITHUB_ACTION_PATH/.."
-        python -m scanner.cli "${args[@]}"
+        args=(--fail-on "$INPUT_FAIL_ON" --json-out "$RUNNER_TEMP/api-security-report.json" --no-color)
+        [ -n "$INPUT_CONFIG" ]   && args+=(--config "$INPUT_CONFIG")
+        [ -n "$INPUT_TARGET" ]   && args+=(--target "$INPUT_TARGET")
+        [ -n "$INPUT_OPENAPI" ]  && args+=(--openapi "$INPUT_OPENAPI")
+        [ -n "$INPUT_PLATFORM" ] && args+=(--platform "$INPUT_PLATFORM")
+        python -m scanner "${args[@]}"
 
-    - name: Upload report
+    # Keep the JSON report as a downloadable file of the run, even when the scan failed.
+    - name: Upload the JSON report
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: api-security-report
-        path: scan-report.json
+        name: api-security-report-${{ github.job }}
+        path: ${{ runner.temp }}/api-security-report.json
         if-no-files-found: ignore

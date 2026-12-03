@@ -1,121 +1,106 @@
-"""Command-line entry point for the scanner.
+"""Command-line interface.
 
-Examples
---------
-    # Phase 1 (CI mode): scan the API running on localhost in the runner
-    python -m scanner.cli --target http://localhost:8000 --openapi openapi.json
+    python -m scanner --config apiscan.yml --target http://localhost:8000
 
-    # Send results to the platform (the GitHub Action does this for you)
-    python -m scanner.cli --target http://localhost:8000 \
-        --report-url https://platform.example/api/results --token $SCANNER_TOKEN
+Optional: send results to the platform dashboard. The token is read from the
+SCANNER_TOKEN environment variable, never from a command-line flag, so it does
+not end up in shell history or in the process list.
 
-Exit code is 0 when the API passes and 1 when a high-severity finding is
-present, so a CI job fails the build on a high finding.
+    SCANNER_TOKEN=scn_... python -m scanner --config apiscan.yml --platform http://localhost:5000
+
+Exit codes: 0 = passed, 1 = a finding at or above --fail-on, 2 = refused or bad input.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 
-import requests
-
-from . import checks, report
-from .guard import check_target_allowed, TargetError
-from .openapi_check import analyze_openapi
-
-
-def make_platform_verifier(report_url: str, token: str):
-    """Return a verifier(hostname) -> bool that asks the platform.
-
-    Used only for public targets (Phase 2). The platform answers whether the
-    host is DNS-verified for this token, re-checking the TXT record live.
-    """
-    base = report_url.rsplit("/api/", 1)[0]
-
-    def verifier(hostname: str) -> bool:
-        try:
-            r = requests.get(f"{base}/api/verify-target",
-                             params={"host": hostname},
-                             headers={"X-Scanner-Token": token}, timeout=10)
-            return r.status_code == 200 and r.json().get("allowed") is True
-        except (requests.RequestException, ValueError):
-            return False
-
-    return verifier
+from . import report
+from .config import ConfigError, load_config
+from .engine import no_check_ran, run_scan
+from .guard import TargetError, check_target_allowed
+from .platform_client import PlatformClient
 
 
-def run_scan(target: str, openapi_path: str | None = None, verifier=None) -> list:
-    findings: list = []
-    session = requests.Session()
-    for name, fn in checks.ALL_CHECKS.items():
-        findings.append(fn(target, session=session))
-    if openapi_path:
-        try:
-            with open(openapi_path, "r", encoding="utf-8") as fh:
-                text = fh.read()
-            spec = json.loads(text) if openapi_path.endswith(".json") else _load_yaml(text)
-            findings.extend(analyze_openapi(spec))
-        except FileNotFoundError:
-            print(f"warning: OpenAPI file not found: {openapi_path}", file=sys.stderr)
-        except Exception as e:  # noqa: BLE001 - surface any parse error, keep scanning
-            print(f"warning: could not read OpenAPI file: {e}", file=sys.stderr)
-    return findings
+def build_parser() -> argparse.ArgumentParser:
+    """The command-line flags. Every flag is optional; most come from the config file."""
+    p = argparse.ArgumentParser(prog="python -m scanner",
+                                description="Scan an API you control for common security weaknesses.")
+    p.add_argument("--config", help="Scan config file (YAML or JSON), e.g. apiscan.yml")
+    p.add_argument("--target", help="Base URL of the API; overrides the config file")
+    p.add_argument("--openapi", help="OpenAPI file; overrides the config file")
+    p.add_argument("--fail-on", choices=["high", "medium", "low"],
+                   help="Lowest severity that fails the build (default: high)")
+    p.add_argument("--platform", help="Platform URL to upload results to, e.g. http://localhost:5000")
+    p.add_argument("--json-out", help="Also write the JSON report to this file")
+    p.add_argument("--no-color", action="store_true", help="Plain text output")
+    return p
 
 
-def _load_yaml(text: str) -> dict:
-    import yaml  # local import so JSON-only use needs no yaml
-    return yaml.safe_load(text)
-
-
-def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="API Security Scanner")
-    p.add_argument("--target", required=True, help="Base URL, e.g. http://localhost:8000")
-    p.add_argument("--openapi", help="Path to an OpenAPI JSON/YAML file (optional static check)")
-    p.add_argument("--report-url", help="Platform URL to POST results to (optional)")
-    p.add_argument("--token", default=os.environ.get("SCANNER_TOKEN"),
-                   help="Project/agent token (or set SCANNER_TOKEN)")
-    p.add_argument("--fail-on", default="high", choices=["high", "medium", "low"],
-                   help="Minimum severity that fails the build (default: high)")
-    p.add_argument("--json-out", help="Write the JSON report to this path")
-    p.add_argument("--no-color", action="store_true")
-    args = p.parse_args(argv)
-
-    verifier = None
-    if args.report_url and args.token:
-        verifier = make_platform_verifier(args.report_url, args.token)
+def main(argv: list[str] | None = None) -> int:
+    """Run one scan from the command line and return the process exit code."""
+    args = build_parser().parse_args(argv)
+    report.make_console_safe()
+    # Status messages go to stderr, the report itself to stdout, so
+    # `python -m scanner ... > report.txt` saves only the report.
+    err = lambda msg: print(msg, file=sys.stderr)  # noqa: E731 - tiny local helper
 
     try:
-        reason = check_target_allowed(args.target, verifier=verifier)
-    except TargetError as e:
-        print(f"REFUSED: {e}", file=sys.stderr)
+        cfg = load_config(args.config)
+    except ConfigError as e:
+        err(f"Config error: {e}")
         return 2
-    print(f"Target allowed: {reason}", file=sys.stderr)
+    # Command-line flags override the file, so one config can serve several targets.
+    cfg.target = args.target or cfg.target
+    cfg.openapi = args.openapi or cfg.openapi
+    cfg.fail_on = args.fail_on or cfg.fail_on
+    if not cfg.target:
+        err("No target: pass --target or set 'target' in the config file.")
+        return 2
 
-    findings = run_scan(args.target, args.openapi, verifier=verifier)
+    token = os.environ.get("SCANNER_TOKEN", "")
+    platform = PlatformClient(args.platform, token) if args.platform and token else None
+    if args.platform and not token:
+        err("warning: --platform given but SCANNER_TOKEN is not set; results will not be uploaded.")
 
-    print(report.to_text(args.target, findings, color=not args.no_color))
-    json_report = report.to_json(args.target, findings)
+    # The safety gate runs before any request is sent. Public hosts are only
+    # allowed when the platform confirms the domain is verified.
+    try:
+        reason = check_target_allowed(cfg.target, verifier=platform.is_target_verified if platform else None)
+    except TargetError as e:
+        err(f"REFUSED: {e}")
+        return 2
+    err(f"Target allowed: {reason}")
+
+    findings, rep = run_scan(cfg, warn=err)
+    # Colour codes only when printing to a real terminal, never into a file.
+    print(report.to_text(rep, color=not args.no_color and sys.stdout.isatty()))
+
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as fh:
-            fh.write(json_report)
+            fh.write(report.to_json(rep))
+    # GitHub Actions shows anything written to this file on the run's summary page.
+    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_file:
+        with open(summary_file, "a", encoding="utf-8") as fh:
+            fh.write(report.to_markdown(rep))
 
-    if args.report_url and args.token:
+    if platform:
         try:
-            r = requests.post(args.report_url, data=json_report,
-                              headers={"X-Scanner-Token": args.token,
-                                       "Content-Type": "application/json"}, timeout=15)
-            print(f"\nReported to platform: HTTP {r.status_code}", file=sys.stderr)
-        except requests.RequestException as e:
-            print(f"\nwarning: could not report to platform: {e}", file=sys.stderr)
+            r = platform.upload_report(rep)
+            err(f"Uploaded to platform: HTTP {r.status_code}")
+        except Exception as e:  # noqa: BLE001 - an upload failure must not hide the scan result
+            err(f"warning: upload failed: {e}")
 
-    code = report.exit_code(findings, fail_on=args.fail_on)
-    if code:
-        print(f"\nBuild FAILED: a finding at or above '{args.fail_on}' severity was found.",
-              file=sys.stderr)
-    else:
-        print("\nBuild passed.", file=sys.stderr)
+    # A scan where no dynamic check produced a real result (target down, or
+    # nothing configured) must not look like a green build.
+    if no_check_ran(findings):
+        err("\nResult: ERROR — no check could run. Is the API running and the config correct?")
+        return 2
+
+    code = report.exit_code(findings, cfg.fail_on)
+    err(f"\nResult: {'FAILED' if code else 'PASSED'} (fail-on: {cfg.fail_on})")
     return code
 
 

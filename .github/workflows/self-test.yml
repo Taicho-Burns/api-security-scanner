@@ -1,61 +1,123 @@
 name: self-test
 
-# Proves the scanner works: it must FAIL the build on the vulnerable API and
-# PASS on the secure API. Runs on every push and pull request.
+# Proves the project works on every push:
+#   1. lint + the full test suite
+#   2. the scanner (through the real GitHub Action) FAILS the vulnerable demo API
+#   3. the scanner PASSES the secure demo API
+#   4. the scanner REFUSES a public host it is not allowed to scan
+#   5. both Docker images build, and the platform image starts
+# (The one-command demo is covered by the tests in job 1: tests/test_demo.py.)
 on:
   push:
   pull_request:
+  workflow_dispatch:      # adds a "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read          # this workflow only needs to read the code
 
 jobs:
-  unit-tests:
+  tests:
+    name: Lint and unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - run: pip install -r requirements.txt
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyflakes
+      # pyflakes finds unused imports, undefined names and similar mistakes.
+      - run: python -m pyflakes scanner server agent demo_apis demo tests
       - run: python -m pytest -q
 
-  scan-vulnerable-must-fail:
+  vulnerable-api-must-fail:
+    name: Scanner catches the vulnerable API
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - run: pip install -r requirements.txt
-      - name: Start the vulnerable test API on localhost
+      - name: Start the vulnerable demo API
+        # "&" runs the API in the background; sleep gives it time to start.
         run: |
-          python -m testapi.vulnerable_api &
+          python -m demo_apis.vulnerable_api &
           sleep 3
-      - name: Scan it — we EXPECT a failure (exit 1)
-        run: |
-          set +e
-          python -m scanner.cli --target http://localhost:8000 \
-            --openapi testapi/openapi_vulnerable.json --json-out report.json
-          code=$?
-          echo "scanner exit code: $code"
-          if [ "$code" -ne 1 ]; then
-            echo "::error::Expected the scanner to fail the build on the vulnerable API, but it did not."
-            exit 1
-          fi
-          echo "Correct: the scanner failed the build on the vulnerable API."
-
-  scan-secure-must-pass:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install -r requirements.txt
-      - name: Start the secure test API on localhost
-        run: |
-          python -m testapi.secure_api &
-          sleep 3
-      - name: Scan it with the composite action — EXPECT a pass
+      - name: Scan it with the action (expected to fail)
+        id: scan
+        continue-on-error: true
         uses: ./action
         with:
-          target: "http://localhost:8001"
-          fail-on: "high"
+          config: demo_apis/apiscan.yml
+          target: http://127.0.0.1:8000
+          openapi: demo_apis/openapi_vulnerable.json
+      # `outcome` is the step's real result before continue-on-error is applied.
+      - name: Check that the scan failed
+        if: steps.scan.outcome != 'failure'
+        run: |
+          echo "::error::The scanner should have failed the vulnerable API."
+          exit 1
+
+  secure-api-must-pass:
+    name: Scanner passes the secure API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Start the secure demo API
+        run: |
+          python -m demo_apis.secure_api &
+          sleep 3
+      - name: Scan it with the action (expected to pass)
+        uses: ./action
+        with:
+          config: demo_apis/apiscan.yml
+          target: http://127.0.0.1:8001
+          openapi: demo_apis/openapi_secure.json
+
+  public-host-is-refused:
+    name: Scanner refuses an unverified public host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-scanner.txt
+      - name: Try to scan example.com (expected exit code 2)
+        # set +e: do not stop at the expected failure, so its exit code can be checked.
+        run: |
+          set +e
+          python -m scanner --target https://example.com
+          code=$?
+          if [ "$code" -ne 2 ]; then
+            echo "::error::Expected exit code 2 (refused), got $code"
+            exit 1
+          fi
+          echo "Refused as expected."
+
+  docker-images:
+    name: Docker images build and run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the scanner/agent image
+        run: docker build -f Dockerfile.scanner -t api-scanner .
+      - name: Build the platform image
+        run: docker build -f Dockerfile.server -t api-scanner-platform .
+      - name: The scanner image refuses a public host (exit code 2)
+        run: |
+          set +e
+          docker run --rm api-scanner --target https://example.com
+          test $? -eq 2
+      - name: The platform image starts and answers /api/health
+        # Try for up to 20 seconds; print the container's log if it never answers.
+        run: |
+          docker run -d --name platform -p 5000:5000 -e SECRET_KEY=ci api-scanner-platform
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:5000/api/health && exit 0; sleep 1; done
+          docker logs platform; exit 1
+      - name: docker-compose file is valid
+        run: docker compose config --quiet

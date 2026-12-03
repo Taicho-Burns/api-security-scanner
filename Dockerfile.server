@@ -1,19 +1,24 @@
-# The platform (Flask API + dashboard).
-# Build: docker build -f Dockerfile.server -t api-scanner-platform .
-FROM python:3.11-slim
+# The platform (API + dashboard), served by gunicorn.
+FROM python:3.12-slim
 
 WORKDIR /app
-COPY requirements.txt .
-# psycopg2-binary is the PostgreSQL driver used by docker-compose.yml.
-# It is installed only here, so local use (SQLite) does not need it.
-RUN pip install --no-cache-dir -r requirements.txt psycopg2-binary
+# Packages first, so Docker can reuse this layer when only the code changes.
+COPY requirements-scanner.txt requirements.txt ./
+# psycopg2 is the PostgreSQL driver used by docker-compose; gunicorn is a
+# production-grade web server (Flask's built-in server is for development only).
+RUN pip install --no-cache-dir -r requirements.txt psycopg2-binary gunicorn
 
+# The server imports the scanner's target guard, so both folders are needed.
 COPY scanner/ ./scanner/
 COPY server/ ./server/
 
-ENV SECRET_KEY=change-me-in-production
-# Listen on all interfaces inside the container so port 5000 can be reached.
-ENV HOST=0.0.0.0
+# Run as an unprivileged user: a bug in the app cannot then change the system.
+RUN useradd --create-home app
+USER app
+
+# The non-root user cannot write to /app, so the default SQLite file lives in its home.
+# docker-compose overrides DATABASE_URL with PostgreSQL.
+ENV DATABASE_URL=sqlite:////home/app/platform.db
 EXPOSE 5000
-# gunicorn in production; Flask's server is fine for the demo.
-CMD ["python", "-m", "server.app"]
+# Two worker processes; "server.app:create_app()" tells gunicorn how to build the app.
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "server.app:create_app()"]
